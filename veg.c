@@ -242,7 +242,8 @@ static int exec_one(const veg_instr_t *in, uint64_t *mem, size_t mem_size,
     }
     case V_RED: {
         uint64_t dst = in->v[0], a = in->v[1], len = in->v[2];
-        if (dst >= mem_size || len == 0 || !range_valid(a, len, mem_size)) return -1;
+        if (dst >= mem_size || len == 0 || !range_valid(a, len, mem_size) ||
+            (in->redop != 0 && in->redop != 1 && in->redop != 2)) return -1;
         uint64_t acc = mem[a];
         for (uint64_t k = 1; k < len; k++) {
             uint64_t v = mem[a + k];
