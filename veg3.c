@@ -1,6 +1,7 @@
 #include "veg3.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +46,10 @@ static int lex(const char *text, toks_t *out)
         while (*p && !isspace((unsigned char)*p) &&
                !strchr("(){};=<>[]!,.:-", *p) && k < TOK_LEN - 1)
             out->toks[out->n][k++] = *p++;
+        /* Reject overlong tokens instead of silently truncating identifiers or literals. */
+        if (*p && !isspace((unsigned char)*p) &&
+            !strchr("(){};=<>[]!,.:-", *p))
+            return -1;
         out->toks[out->n][k] = '\0';
         out->n++;
     }
@@ -84,6 +89,17 @@ static int is_num(const char *s) {
     if (!*p) return 0;
     for (; *p; p++) if (!isdigit((unsigned char)*p)) return 0;
     return 1;
+}
+
+static int parse_u64_literal(const char *s, uint64_t *out) {
+    char *end = NULL;
+    unsigned long long value;
+    if (!is_num(s)) return -1;
+    errno = 0;
+    value = strtoull(s, &end, 10);
+    if (errno == ERANGE || end == s || *end != '\0') return -1;
+    *out = (uint64_t)value;
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -347,7 +363,8 @@ static int lower_expr(toks_t *t, veg3_unit_t *u, frame_t *f,
     /* integer literal → allocate temp, set */
     if (is_num(tok)) {
         next(t);
-        uint64_t imm = strtoull(tok, NULL, 0);
+        uint64_t imm = 0;
+        if (parse_u64_literal(tok, &imm) != 0) return -1;
         if (frame_alloc(f, "", 1, -1) != 0) return -1; /* anonymous */
         /* reuse last loc */
         loc_t *l = &f->locs[f->n - 1];
