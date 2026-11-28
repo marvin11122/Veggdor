@@ -100,63 +100,151 @@ int veg_ir_emit_return(veg_ir_module *m, uint32_t block, uint32_t value)
 int veg_ir_verify(const veg_ir_module *m, char *err, size_t errn)
 {
     ir_value values[VEG_IR_MAX_VALUES] = {{0}};
+    uint32_t def_block[VEG_IR_MAX_VALUES];
+    uint32_t def_pos[VEG_IR_MAX_VALUES];
+    uint64_t preds[VEG_IR_MAX_BLOCKS] = {0};
+    uint64_t succs[VEG_IR_MAX_BLOCKS] = {0};
+    uint64_t reachable = 0;
+    uint64_t dom[VEG_IR_MAX_BLOCKS] = {0};
     uint32_t expected = 0;
+
     if (!m || !m->nblocks || m->nblocks > VEG_IR_MAX_BLOCKS ||
         m->ninsts > VEG_IR_MAX_INSTS || m->nvalues > VEG_IR_MAX_VALUES)
         return set_error(err, errn, "invalid module dimensions");
+
+    /* Pass 1: validate block layout, terminators, definitions and CFG edges. */
     for (uint32_t bi = 0; bi < m->nblocks; bi++) {
-        const veg_ir_block *b = &m->blocks[bi];
-        if (b->first != expected || b->count == 0 ||
-            b->first > m->ninsts || b->count > m->ninsts - b->first)
+        const veg_ir_block *blk = &m->blocks[bi];
+        if (blk->first != expected || blk->count == 0 ||
+            blk->first > m->ninsts || blk->count > m->ninsts - blk->first)
             return set_error(err, errn, "block %u has invalid instruction range", bi);
-        expected += b->count;
-        const veg_ir_inst *term = &m->insts[b->first + b->count - 1];
+        expected += blk->count;
+        const veg_ir_inst *term = &m->insts[blk->first + blk->count - 1];
         if (term->opcode != VEG_IR_JUMP && term->opcode != VEG_IR_BRANCH &&
             term->opcode != VEG_IR_RETURN)
             return set_error(err, errn, "block %u has no terminator", bi);
-        for (uint32_t j = 0; j < b->count; j++) {
-            const veg_ir_inst *in = &m->insts[b->first + j];
-            int is_term = j + 1 == b->count;
-            if (is_term != (in->opcode == VEG_IR_JUMP ||
-                in->opcode == VEG_IR_BRANCH || in->opcode == VEG_IR_RETURN))
+
+        for (uint32_t j = 0; j < blk->count; j++) {
+            const veg_ir_inst *in = &m->insts[blk->first + j];
+            int terminator = in->opcode == VEG_IR_JUMP ||
+                             in->opcode == VEG_IR_BRANCH ||
+                             in->opcode == VEG_IR_RETURN;
+            if ((j + 1 == blk->count) != terminator)
                 return set_error(err, errn, "block %u has misplaced terminator", bi);
-            if (in->opcode == VEG_IR_CONST) {
-                if (in->dst >= m->nvalues || values[in->dst].defined ||
-                    (in->type != VEG_IR_T_U64 && in->type != VEG_IR_T_BOOL))
+
+            if (in->opcode == VEG_IR_CONST || in->opcode == VEG_IR_ADD ||
+                in->opcode == VEG_IR_SUB || in->opcode == VEG_IR_MUL ||
+                in->opcode == VEG_IR_EQ || in->opcode == VEG_IR_LT) {
+                if (in->dst >= m->nvalues || values[in->dst].defined)
                     return set_error(err, errn, "invalid/duplicate definition v%u", in->dst);
+                veg_ir_type want = in->opcode == VEG_IR_CONST ?
+                    (veg_ir_type)in->type :
+                    ((in->opcode == VEG_IR_EQ || in->opcode == VEG_IR_LT) ?
+                     VEG_IR_T_BOOL : VEG_IR_T_U64);
+                if (want != VEG_IR_T_U64 && want != VEG_IR_T_BOOL)
+                    return set_error(err, errn, "invalid type for v%u", in->dst);
+                if (in->opcode != VEG_IR_CONST && in->type != want)
+                    return set_error(err, errn, "wrong result type for v%u", in->dst);
                 values[in->dst].defined = 1;
-                values[in->dst].type = (veg_ir_type)in->type;
-            } else if (in->opcode == VEG_IR_ADD || in->opcode == VEG_IR_SUB ||
-                       in->opcode == VEG_IR_MUL || in->opcode == VEG_IR_EQ ||
-                       in->opcode == VEG_IR_LT) {
-                if (in->dst >= m->nvalues || values[in->dst].defined ||
-                    in->a >= m->nvalues || in->b >= m->nvalues ||
-                    !values[in->a].defined || !values[in->b].defined)
-                    return set_error(err, errn, "undefined or duplicate value in block %u", bi);
-                if (values[in->a].type != VEG_IR_T_U64 ||
-                    values[in->b].type != VEG_IR_T_U64)
-                    return set_error(err, errn, "binary operands must be u64");
-                veg_ir_type want = (in->opcode == VEG_IR_EQ || in->opcode == VEG_IR_LT) ?
-                                   VEG_IR_T_BOOL : VEG_IR_T_U64;
-                if (in->type != want) return set_error(err, errn, "wrong result type");
-                values[in->dst].defined = 1; values[in->dst].type = want;
-            } else if (in->opcode == VEG_IR_BRANCH) {
-                if (in->a >= m->nvalues || !values[in->a].defined ||
-                    values[in->a].type != VEG_IR_T_BOOL ||
-                    in->target >= m->nblocks || in->target_false >= m->nblocks)
-                    return set_error(err, errn, "invalid branch in block %u", bi);
+                values[in->dst].type = want;
+                def_block[in->dst] = bi;
+                def_pos[in->dst] = j;
             } else if (in->opcode == VEG_IR_JUMP) {
                 if (in->target >= m->nblocks)
                     return set_error(err, errn, "invalid jump in block %u", bi);
-            } else if (in->opcode == VEG_IR_RETURN) {
-                if (in->a >= m->nvalues || !values[in->a].defined)
-                    return set_error(err, errn, "return uses undefined value");
-            } else return set_error(err, errn, "unknown opcode %u", in->opcode);
+                succs[bi] |= UINT64_C(1) << in->target;
+                preds[in->target] |= UINT64_C(1) << bi;
+            } else if (in->opcode == VEG_IR_BRANCH) {
+                if (in->target >= m->nblocks || in->target_false >= m->nblocks)
+                    return set_error(err, errn, "invalid branch targets in block %u", bi);
+                succs[bi] |= UINT64_C(1) << in->target;
+                succs[bi] |= UINT64_C(1) << in->target_false;
+                preds[in->target] |= UINT64_C(1) << bi;
+                preds[in->target_false] |= UINT64_C(1) << bi;
+            } else if (in->opcode != VEG_IR_RETURN) {
+                return set_error(err, errn, "unknown opcode %u", in->opcode);
+            }
         }
     }
     if (expected != m->ninsts)
         return set_error(err, errn, "orphan instructions after final block");
-    if (err && errn) err[0] = '\0';
+
+    /* Reachability: the entry block is b0; unreachable blocks are rejected. */
+    {
+        uint32_t work[VEG_IR_MAX_BLOCKS], nwork = 0;
+        work[nwork++] = 0;
+        reachable = UINT64_C(1);
+        while (nwork) {
+            uint32_t cur = work[--nwork];
+            uint64_t edges = succs[cur] & ~reachable;
+            for (uint32_t k = 0; k < m->nblocks; k++) {
+                uint64_t bit = UINT64_C(1) << k;
+                if (edges & bit) {
+                    reachable |= bit;
+                    work[nwork++] = k;
+                }
+            }
+        }
+    }
+    if (reachable != (m->nblocks == 64 ? UINT64_MAX :
+                      ((UINT64_C(1) << m->nblocks) - 1)))
+        return set_error(err, errn, "module contains unreachable blocks");
+
+    /* Iterative dominators: dom(entry)={entry}; others start as all blocks. */
+    dom[0] = UINT64_C(1);
+    for (uint32_t bi = 1; bi < m->nblocks; bi++)
+        dom[bi] = reachable;
+    {
+        int changed;
+        do {
+            changed = 0;
+            for (uint32_t bi = 1; bi < m->nblocks; bi++) {
+                uint64_t p = preds[bi];
+                uint64_t intersection = reachable;
+                if (!p) return set_error(err, errn, "block %u has no predecessor", bi);
+                for (uint32_t k = 0; k < m->nblocks; k++)
+                    if (p & (UINT64_C(1) << k)) intersection &= dom[k];
+                uint64_t next = intersection | (UINT64_C(1) << bi);
+                if (next != dom[bi]) { dom[bi] = next; changed = 1; }
+            }
+        } while (changed);
+    }
+
+    /* Pass 2: every use must be defined and its definition must dominate it. */
+    for (uint32_t bi = 0; bi < m->nblocks; bi++) {
+        const veg_ir_block *blk = &m->blocks[bi];
+        for (uint32_t j = 0; j < blk->count; j++) {
+            const veg_ir_inst *in = &m->insts[blk->first + j];
+            uint32_t uses[2], nuses = 0;
+            if (in->opcode == VEG_IR_ADD || in->opcode == VEG_IR_SUB ||
+                in->opcode == VEG_IR_MUL || in->opcode == VEG_IR_EQ ||
+                in->opcode == VEG_IR_LT) {
+                uses[nuses++] = in->a; uses[nuses++] = in->b;
+            } else if (in->opcode == VEG_IR_BRANCH || in->opcode == VEG_IR_RETURN) {
+                uses[nuses++] = in->a;
+            }
+            for (uint32_t k = 0; k < nuses; k++) {
+                uint32_t id = uses[k];
+                if (id >= m->nvalues || !values[id].defined)
+                    return set_error(err, errn, "use of undefined value v%u in block %u", id, bi);
+                uint32_t db = def_block[id];
+                if (!(dom[bi] & (UINT64_C(1) << db)) ||
+                    (db == bi && def_pos[id] >= j))
+                    return set_error(err, errn, "definition of v%u does not dominate use in block %u", id, bi);
+            }
+            if (in->opcode == VEG_IR_ADD || in->opcode == VEG_IR_SUB ||
+                in->opcode == VEG_IR_MUL || in->opcode == VEG_IR_EQ ||
+                in->opcode == VEG_IR_LT) {
+                if (values[in->a].type != VEG_IR_T_U64 ||
+                    values[in->b].type != VEG_IR_T_U64)
+                    return set_error(err, errn, "binary operands must be u64");
+            } else if (in->opcode == VEG_IR_BRANCH &&
+                       values[in->a].type != VEG_IR_T_BOOL) {
+                return set_error(err, errn, "branch condition must be bool");
+            }
+        }
+    }
+    if (err && errn) err[0] = '\\0';
     return 0;
 }
 
