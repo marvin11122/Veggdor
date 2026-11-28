@@ -63,7 +63,7 @@ static int path_from_lanes(const uint64_t *mem, size_t mem_size,
                            uint64_t base, uint64_t len,
                            char *out, size_t out_cap)
 {
-    if (len == 0 || len >= out_cap || base + len > mem_size) return -1;
+    if (len == 0 || len >= out_cap || base > mem_size || len > mem_size - base) return -1;
     for (uint64_t i = 0; i < len; i++)
         out[i] = (char)(mem[base + i] & 0xff);
     out[len] = '\0';
@@ -89,7 +89,7 @@ int veg_host_default(uint64_t *mem, size_t mem_size, void *userdata)
     case VEG_EFF_ALLOC: {
         if (st->bump == 0) st->bump = HOST_HEAP_START;
         uint64_t n = a0 ? a0 : 1;
-        if (st->bump + n > HOST_HEAP_END) {
+        if (st->bump > HOST_HEAP_END || n > HOST_HEAP_END - st->bump) {
             mem[VEG_EFFECT_RESULT] = 0;
             mem[VEG_EFFECT_STATUS] = VEG_EFF_ERROR;
             return 0;
@@ -120,9 +120,15 @@ int veg_host_default(uint64_t *mem, size_t mem_size, void *userdata)
             mem[VEG_EFFECT_STATUS] = VEG_EFF_ERROR;
             return 0;
         }
-        int flags = O_RDONLY;
-        if (a2 == 1) flags = O_RDWR;
-        if (a2 == 2) flags = O_RDWR | O_CREAT | O_TRUNC;
+        int flags;
+        if (a2 == 0) flags = O_RDONLY;
+        else if (a2 == 1) flags = O_RDWR;
+        else if (a2 == 2) flags = O_RDWR | O_CREAT | O_TRUNC;
+        else {
+            mem[VEG_EFFECT_RESULT] = (uint64_t)-1;
+            mem[VEG_EFFECT_STATUS] = VEG_EFF_ERROR;
+            return 0;
+        }
         int os_fd = open(path, flags, 0644);
         if (os_fd < 0) {
             mem[VEG_EFFECT_RESULT] = (uint64_t)-1;
@@ -157,7 +163,7 @@ int veg_host_default(uint64_t *mem, size_t mem_size, void *userdata)
     case VEG_EFF_READ: {
         /* a0 = fd_idx, a1 = dst_lane, a2 = n_lanes (bytes) */
         int os_fd;
-        if (host_fd_get(st, a0, &os_fd) != 0 || a1 + a2 > mem_size) {
+        if (host_fd_get(st, a0, &os_fd) != 0 || a1 > mem_size || a2 > mem_size - a1) {
             mem[VEG_EFFECT_RESULT] = (uint64_t)-1;
             mem[VEG_EFFECT_STATUS] = VEG_EFF_ERROR;
             return 0;
@@ -180,7 +186,7 @@ int veg_host_default(uint64_t *mem, size_t mem_size, void *userdata)
     case VEG_EFF_WRITE: {
         /* a0 = fd_idx, a1 = src_lane, a2 = n_lanes */
         int os_fd;
-        if (host_fd_get(st, a0, &os_fd) != 0 || a1 + a2 > mem_size) {
+        if (host_fd_get(st, a0, &os_fd) != 0 || a1 > mem_size || a2 > mem_size - a1) {
             mem[VEG_EFFECT_RESULT] = (uint64_t)-1;
             mem[VEG_EFFECT_STATUS] = VEG_EFF_ERROR;
             return 0;
