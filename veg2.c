@@ -1,6 +1,7 @@
 #include "veg2.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,6 +39,18 @@ static int is_num(const char *s) {
     for (; *p; p++)
         if (!isdigit((unsigned char)*p)) return 0;
     return 1;
+}
+
+/* V2 numeric literals are unsigned decimal; reject sign and overflow. */
+static int parse_u64(const char *s, uint64_t *out) {
+    char *end = NULL;
+    unsigned long long value;
+    if (!is_num(s) || *s == '-') return -1;
+    errno = 0;
+    value = strtoull(s, &end, 10);
+    if (errno == ERANGE || end == s || *end != '\\0') return -1;
+    *out = (uint64_t)value;
+    return 0;
 }
 
 static const char *peek_at(p2_t *p, int off) {
@@ -86,6 +99,10 @@ static int lex(const char *text, v2toks *out) {
         while (*p && !isspace((unsigned char)*p) &&
                strchr("(){};=<>[]!,", *p) == NULL && k < V2_TOK_LEN - 1)
             out->toks[out->n][k++] = *p++;
+        /* Reject overlong tokens instead of silently parsing a truncated name/value. */
+        if (*p && !isspace((unsigned char)*p) &&
+            strchr("(){};=<>[]!,", *p) == NULL)
+            return -1;
         out->toks[out->n][k] = '\0';
         out->n++;
     }
@@ -116,7 +133,7 @@ static const char *pool_strdup(const char *s) {
 static int declare(p2_t *p, const char *name) {
     uint64_t dummy = 0;
     if (!is_ident(name) || var_addr(p, name, &dummy) == 0) return -1;
-    if (p->vars_len >= p->vars_cap) return -1;
+    if (p->vars_len >= p->vars_cap || p->next_addr > 0x1FF8) return -1;
     const char *copy = pool_strdup(name);
     if (!copy) return -1;
     if (p->vars) {
@@ -155,6 +172,7 @@ static int parse_cond(p2_t *p, uint64_t *flag_out) {
     if (!b || !is_ident(a) || !is_ident(b)) return -1;
     uint64_t va = 0, vb = 0;
     if (var_addr(p, a, &va) || var_addr(p, b, &vb)) return -1;
+    if (p->next_flag >= 0xF000) return -1;
     uint64_t f = p->next_flag++;
     int idx = emit(p, (veg_instr_t){ .op = V_CMP, .v = { f, va, vb }, .redop = redop });
     if (idx < 0) return -1;
@@ -266,7 +284,8 @@ static int parse_init(p2_t *p, const char *name) {
             if (n >= 8) return -1;
             c = next(p);
             if (!is_num(c)) return -1;
-            vals[n++] = strtoull(c, NULL, 0);
+            if (parse_u64(c, &vals[n]) != 0) return -1;
+            n++;
             c = peek(p);
             if (c && strcmp(c, ",") == 0) next(p);
             else if (!c || strcmp(c, "]") != 0) return -1;
@@ -280,7 +299,8 @@ static int parse_init(p2_t *p, const char *name) {
         return n > 0 ? 0 : -1;
     }
     if (t && is_num(t)) {
-        uint64_t imm = strtoull(t, NULL, 0);
+        uint64_t imm = 0;
+        if (parse_u64(t, &imm) != 0) return -1;
         next(p);
         if (!expect(p, ";")) return -1;
         if (declare(p, name)) return -1;
@@ -295,6 +315,7 @@ static int parse_init(p2_t *p, const char *name) {
 int veg2_parse(const char *text, veg_instr_t *prog, size_t max, size_t *out_n,
                veg2_var_t *vars, size_t vars_max, size_t *out_vars) {
     p2_t p;
+    if (!text || !prog || !out_n || !vars || !out_vars) return -1;
     memset(&p, 0, sizeof p);
     v2_name_pool_used = 0;
     p.prog = prog;
