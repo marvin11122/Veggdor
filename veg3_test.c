@@ -139,5 +139,24 @@ int main(void)
                (unsigned long long)mem3[VEG3_RETVAL_BASE]);
     }
     printf("veg3_test OK\n");
+
+    /* Parser must not silently truncate tokens or accept numeric overflow. */
+    {
+        static veg_instr_t badprog[64];
+        veg3_unit_t badunit;
+        memset(&badunit, 0, sizeof badunit);
+        badunit.prog = badprog;
+        badunit.prog_cap = 64;
+        if (veg3_compile("fn bad() -> v1 { return 18446744073709551616; }",
+                         &badunit) == 0)
+            return fail("overflow literal accepted");
+        memset(&badunit, 0, sizeof badunit);
+        badunit.prog = badprog;
+        badunit.prog_cap = 64;
+        if (veg3_compile("fn identifier_that_is_longer_than_the_token_limit_of_sixty_four_chars_0123456789() -> v1 { return 1; }",
+                         &badunit) == 0)
+            return fail("overlong token accepted");
+    }
+    printf("veg3_test_parser_reject: ok\n");
     return 0;
 }

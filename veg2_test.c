@@ -64,5 +64,21 @@ int main(void) {
         for (int k = 0; k < 8; k++) assert(mem[a_y + k] == (uint64_t)k + 1);
     }
     printf("veg2_test_init: ok (v8 x = 7; v8 y = [1..8])\n");
+
+    /* Reject signed-negative, overflow, and silently truncated lexer tokens. */
+    {
+        veg_instr_t badprog[16];
+        veg2_var_t badvars[8];
+        size_t badn = 0, badnv = 0;
+        assert(veg2_parse("v8 x = -1;\n", badprog, 16, &badn, badvars, 8, &badnv) != 0);
+        assert(veg2_parse("v8 x = 18446744073709551616;\n", badprog, 16,
+                          &badn, badvars, 8, &badnv) != 0);
+        assert(veg2_parse("v8 x = [1, 2, 3, 4, 5, 6, 7, -8];\n", badprog, 16,
+                          &badn, badvars, 8, &badnv) != 0);
+        assert(veg2_parse("v8 this_identifier_is_far_too_long_for_the_token_buffer;\n",
+                          badprog, 16, &badn, badvars, 8, &badnv) != 0);
+        assert(veg2_parse(NULL, badprog, 16, &badn, badvars, 8, &badnv) != 0);
+    }
+    printf("veg2_test_parser_reject: ok\n");
     return 0;
 }
