@@ -63,7 +63,8 @@ int main(void) {
             { .op = V_SET, .v = { UINT64_MAX, 7, 2 } },
             { .op = V_LD, .v = { 0, UINT64_MAX, 2 } },
             { .op = V_ADD, .v = { 0, 1, UINT64_MAX, 2 } },
-            { .op = V_RED, .v = { 0, UINT64_MAX, 2 }, .redop = 0 }
+            { .op = V_RED, .v = { 0, UINT64_MAX, 2 }, .redop = 0 },
+            { .op = V_RED, .v = { 0, 0, 1 }, .redop = 99 }
         };
         for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
             pc = 0;
