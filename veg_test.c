@@ -78,6 +78,28 @@ int main(void) {
         assert(pc == 1);
     }
 
+    /* File parser: comments/blanks are ignored, malformed code is fatal. */
+    {
+        veg_instr_t parsed[4];
+        size_t count = 99;
+        FILE *src = tmpfile();
+        assert(src != NULL);
+        fputs("; comment\\n\\n  ; indented comment\\nset 0, 7, 1\\n", src);
+        rewind(src);
+        assert(veg_parse_file(src, parsed, 4, &count) == 0);
+        assert(count == 1);
+        fclose(src);
+
+        src = tmpfile();
+        assert(src != NULL);
+        fputs("set 0, 7, 1\\nthis_is_not_valid\\n", src);
+        rewind(src);
+        count = 99;
+        assert(veg_parse_file(src, parsed, 4, &count) == -1);
+        assert(count == 0);
+        fclose(src);
+    }
+
     printf("veg_test: ok (core ops + parser/range overflow regressions)\n");
     return 0;
 }
