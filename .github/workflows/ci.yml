@@ -2,7 +2,7 @@ name: Veggdor CI
 
 on:
   push:
-    branches: [master, "finish/**", "audit/**"]
+    branches: [master, "finish/**", "audit/**", "feat/**"]
   pull_request:
     branches: [master]
   workflow_dispatch:
