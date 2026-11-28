@@ -35,7 +35,8 @@ static int emit(veg_ir_module *m, uint32_t block, veg_ir_inst in)
     if (!m || block >= m->nblocks || m->ninsts >= VEG_IR_MAX_INSTS)
         return -1;
     veg_ir_block *b = &m->blocks[block];
-    if (b->first + b->count != m->ninsts) return -1;
+    if (b->count == 0) b->first = m->ninsts;
+    else if (b->first + b->count != m->ninsts) return -1;
     if (b->count && (m->insts[m->ninsts - 1].opcode == VEG_IR_JUMP ||
         m->insts[m->ninsts - 1].opcode == VEG_IR_BRANCH ||
         m->insts[m->ninsts - 1].opcode == VEG_IR_RETURN)) return -1;
@@ -106,7 +107,7 @@ int veg_ir_verify(const veg_ir_module *m, char *err, size_t errn)
     for (uint32_t bi = 0; bi < m->nblocks; bi++) {
         const veg_ir_block *b = &m->blocks[bi];
         if (b->first != expected || b->count == 0 ||
-            b->count > m->ninsts - b->first)
+            b->first > m->ninsts || b->count > m->ninsts - b->first)
             return set_error(err, errn, "block %u has invalid instruction range", bi);
         expected += b->count;
         const veg_ir_inst *term = &m->insts[b->first + b->count - 1];
