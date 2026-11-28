@@ -112,14 +112,36 @@ int veg_parse_file(FILE *f, veg_instr_t *prog, size_t max, size_t *out_n)
 {
     char line[512];
     size_t n = 0;
-    if (!f || !prog || !out_n) return -1;
+    if (!f || (!prog && max != 0) || !out_n) return -1;
     *out_n = 0;
+
     while (fgets(line, sizeof line, f)) {
         veg_instr_t in;
-        if (veg_parse_line(line, &in) != 0) continue;
-        if (n >= max) return -1;
+        size_t len = strlen(line);
+        char *p = line;
+
+        /* Reject a physical line that was truncated by the fixed buffer. */
+        if (len > 0 && line[len - 1] != '\\n' && !feof(f)) {
+            int ch;
+            while ((ch = fgetc(f)) != '\\n' && ch != EOF) { }
+            return -1;
+        }
+
+        while (*p == ' ' || *p == '\\t' || *p == '\\r' || *p == '\\n')
+            ++p;
+        if (*p == '\\0' || *p == ';')
+            continue;
+
+        /* A non-empty source line must parse; never silently drop code. */
+        if (veg_parse_line(line, &in) != 0)
+            return -1;
+        if (n >= max)
+            return -1;
         prog[n++] = in;
     }
+
+    if (ferror(f))
+        return -1;
     *out_n = n;
     return 0;
 }
