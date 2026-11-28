@@ -48,6 +48,36 @@ int main(void) {
     assert(veg_exec(prog, np, mem, VEG_MEM_SIZE) == 0);
     for (int k = 0; k < 4; k++) assert(mem[0x48 + k] == mem[0x8 + k]);
 
-    printf("veg_test: ok (add/mul/red-add/red-max/red-min/ld/st)\n");
+    /* Reject negative and overflowing unsigned operands. */
+    {
+        veg_instr_t bad;
+        assert(veg_parse_line("set 0, -1, 1", &bad) != 0);
+        assert(veg_parse_line("set 0, 18446744073709551616, 1", &bad) != 0);
+    }
+
+    /* Hand-built instructions must also be range-checked without overflow. */
+    {
+        uint64_t small[16] = {0};
+        size_t pc = 0;
+        veg_instr_t bad[] = {
+            { .op = V_SET, .v = { UINT64_MAX, 7, 2 } },
+            { .op = V_LD, .v = { 0, UINT64_MAX, 2 } },
+            { .op = V_ADD, .v = { 0, 1, UINT64_MAX, 2 } },
+            { .op = V_RED, .v = { 0, UINT64_MAX, 2 }, .redop = 0 },
+            { .op = V_RED, .v = { 0, 0, 1 }, .redop = 99 }
+        };
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            pc = 0;
+            assert(veg_step(&bad[i], 1, small, 16, &pc) == -1);
+            assert(pc == 0);
+        }
+        /* A zero-length range at the exact end is valid for vector ops. */
+        veg_instr_t zero = { .op = V_SET, .v = { 16, 123, 0 } };
+        pc = 0;
+        assert(veg_step(&zero, 1, small, 16, &pc) == 0);
+        assert(pc == 1);
+    }
+
+    printf("veg_test: ok (core ops + parser/range overflow regressions)\n");
     return 0;
 }

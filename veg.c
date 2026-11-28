@@ -1,5 +1,6 @@
 #include "veg.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,11 +25,19 @@ static int op_from_name(const char *s, int *op)
 static int parse_u64(const char *s, uint64_t *out)
 {
     char *end = NULL;
-    if (!s || !*s) return -1;
-    unsigned long long v = strtoull(s, &end, 0);
-    if (end == s || *end != '\0') return -1;
+    unsigned long long v;
+    if (!s || !*s || *s == '-') return -1;
+    errno = 0;
+    v = strtoull(s, &end, 0);
+    if (errno == ERANGE || end == s || *end != '\0') return -1;
     *out = (uint64_t)v;
     return 0;
+}
+
+/* Overflow-safe range check for lane-addressed memory. */
+static int range_valid(uint64_t start, uint64_t len, size_t mem_size)
+{
+    return start <= (uint64_t)mem_size && len <= (uint64_t)mem_size - start;
 }
 
 int veg_parse_line(const char *line, veg_instr_t *in)
@@ -179,7 +188,7 @@ static int exec_one(const veg_instr_t *in, uint64_t *mem, size_t mem_size,
         break;
     case V_SET: {
         uint64_t dst = in->v[0], imm = in->v[1], len = in->v[2];
-        if (len && dst + len > mem_size) return -1;
+        if (!range_valid(dst, len, mem_size)) return -1;
         for (uint64_t k = 0; k < len; k++) mem[dst + k] = imm;
         break;
     }
@@ -213,7 +222,7 @@ static int exec_one(const veg_instr_t *in, uint64_t *mem, size_t mem_size,
     }
     case V_LD: case V_ST: {
         uint64_t dst = in->v[0], src = in->v[1], len = in->v[2];
-        if (len && (dst + len > mem_size || src + len > mem_size)) return -1;
+        if (!range_valid(dst, len, mem_size) || !range_valid(src, len, mem_size)) return -1;
         if (dst <= src)
             for (uint64_t k = 0; k < len; k++) mem[dst + k] = mem[src + k];
         else
@@ -222,7 +231,8 @@ static int exec_one(const veg_instr_t *in, uint64_t *mem, size_t mem_size,
     }
     case V_ADD: case V_SUB: case V_MUL: {
         uint64_t dst = in->v[0], a = in->v[1], b = in->v[2], len = in->v[3];
-        if (len && (dst + len > mem_size || a + len > mem_size || b + len > mem_size))
+        if (!range_valid(dst, len, mem_size) || !range_valid(a, len, mem_size) ||
+            !range_valid(b, len, mem_size))
             return -1;
         for (uint64_t k = 0; k < len; k++) {
             uint64_t x = mem[a + k], y = mem[b + k];
@@ -232,7 +242,8 @@ static int exec_one(const veg_instr_t *in, uint64_t *mem, size_t mem_size,
     }
     case V_RED: {
         uint64_t dst = in->v[0], a = in->v[1], len = in->v[2];
-        if (dst >= mem_size || (len && a + len > mem_size) || len == 0) return -1;
+        if (dst >= mem_size || len == 0 || !range_valid(a, len, mem_size) ||
+            (in->redop != 0 && in->redop != 1 && in->redop != 2)) return -1;
         uint64_t acc = mem[a];
         for (uint64_t k = 1; k < len; k++) {
             uint64_t v = mem[a + k];
